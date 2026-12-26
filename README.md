@@ -129,41 +129,121 @@ Foodies API is a scalable backend solution for a food delivery platform. It hand
 
 ## 🏗️ Architecture
 
-### Layered Architecture Pattern
+### End-to-End System Architecture
 
 ```
-┌─────────────────────────────────────────┐
-│         REST Controller Layer            │
-│  (AuthController, FoodController, etc.)  │
-└────────────┬────────────────────────────┘
-             │
-┌────────────▼────────────────────────────┐
-│      Service Layer (Business Logic)      │
-│   (CartServiceImpl, OrderServiceImpl, etc.)│
-└────────────┬────────────────────────────┘
-             │
-┌────────────▼────────────────────────────┐
-│   Repository Layer (Data Access)        │
-│  (CartRepository, OrderRepository, etc.) │
-└────────────┬────────────────────────────┘
-             │
-┌────────────▼────────────────────────────┐
-│     MongoDB (NoSQL Database)             │
-└─────────────────────────────────────────┘
+┌──────────────────────── CUSTOMER FRONTEND ───────────────────────┐
+│ Foodies-Frontend (React + Vite)                                   │
+│                                                                  │
+│  Home / Explore / Food Details / Cart / Place Order / My Orders  │
+│                                                                  │
+│  StoreContext: food catalog, cart quantities, JWT token state   │
+│  JWT stored in localStorage and sent as Authorization: Bearer   │
+└──────────────────────────────┬──────────────────────────────────┘
+                               │ JSON + multipart/form-data
+                               │
+┌──────────────────────── ADMIN FRONTEND ──────────────────────────┐
+│ Admin-Frontend (React + Vite)                                    │
+│                                                                  │
+│  Add Food / List Food / Manage Orders                            │
+│                                                                  │
+│  Upload: food JSON + image file                  Admin API calls│
+│  Current frontend has no login or protected admin routes          │
+└──────────────────────────────┬──────────────────────────────────┘
+                               │ HTTPS
+                               ▼
+┌────────────────────── SPRING BOOT BACKEND ───────────────────────┐
+│ Foodies API                                                       │
+│ https://backend-foodiesapi.onrender.com/api                       │
+│                                                                  │
+│ ┌──────────────────── SECURITY / FILTERS ──────────────────────┐ │
+│ │ JWT authentication filter                                    │ │
+│ │ Authorization: Bearer <JWT>                                   │ │
+│ │ BCrypt password authentication                                │ │
+│ │ Stateless sessions | public/private route configuration       │ │
+│ │ CORS permits configured methods, headers, and origins         │ │
+│ └────────────────────────────┬─────────────────────────────────┘ │
+│                              ▼                                    │
+│ ┌──────────────────── REST CONTROLLER LAYER ──────────────────┐  │
+│ │ AuthController | UserController                              │  │
+│ │ FoodController  | CartController | OrderController           │  │
+│ └────────────────────────────┬─────────────────────────────────┘  │
+│                              │ delegates business operations       │
+│                              ▼                                    │
+│ ┌──────────────────── SERVICE LAYER ──────────────────────────┐  │
+│ │ Auth / User / Food / Cart / Order / AWS / Razorpay services │  │
+│ │ JWT user resolution, cart totals, order lifecycle logic     │  │
+│ └────────────────────────────┬─────────────────────────────────┘  │
+│                              │ Spring Data operations              │
+│                              ▼                                    │
+│ ┌──────────────────── REPOSITORY LAYER ───────────────────────┐  │
+│ │ UserRepository | FoodRepository | CartRepository             │  │
+│ │ OrderRepository                                             │  │
+│ └────────────────────────────┬─────────────────────────────────┘  │
+│                              ▼                                    │
+│ ┌──────────────────── MONGODB DOCUMENT MODELS ────────────────┐  │
+│ │ User | Food | Cart | Order                                  │  │
+│ └─────────────────────────────────────────────────────────────┘  │
+└───────┬──────────────────────────────┬────────────────────────────┘
+        │                              │
+        │ image upload/delete          │ create/verify payment
+        ▼                              ▼
+┌──────────────────────────┐  ┌───────────────────────────────┐
+│ AWS S3                   │  │ Razorpay                      │
+│                          │  │                              │
+│ Stores food images       │  │ Creates Razorpay order        │
+│ Public image URL returned│  │ Browser Checkout collects pay │
+│ MongoDB stores image URL │  │ Backend stores payment IDs    │
+└──────────────┬───────────┘  └───────────────┬───────────────┘
+               │                              │
+               └──────────────┬───────────────┘
+                              ▼
+               ┌──────────────────────────────┐
+               │ MongoDB Atlas                │
+               │ Collections: users, foods,   │
+               │ carts, orders                │
+               │ Spring Data MongoDB          │
+               └──────────────────────────────┘
 ```
 
-### Key Layers
+### Architecture Flow
 
-1. **Controller Layer**: Handles HTTP requests/responses, input validation, routing
-2. **Service Layer**: Implements business logic, orchestrates operations, coordinates between repositories
-3. **Repository Layer**: Database abstraction using Spring Data MongoDB
-4. **Entity Layer**: MongoDB document models representing domain objects
-5. **Filter Layer**: Custom security filters (JWT authentication)
-6. **Configuration Layer**: Spring Security, AWS, and application configuration
-7. **Utility Layer**: JWT token generation, helper functions
+1. **Catalog loading:** The customer frontend loads food items through `GET /api/foods`. The controller delegates to `FoodService`, which reads the MongoDB `foods` collection and returns foods with public AWS S3 image URLs.
+
+2. **Admin catalog management:** The admin frontend sends food details and an image in a multipart request to `POST /api/foods`. The backend receives `food` JSON and `file`, uploads the image to AWS S3, generates a UUID-based object name, and stores the returned image URL in the MongoDB `foods` document. Delete operations remove both the document and matching S3 object.
+
+3. **Customer registration:** The registration form sends name, email, and password to `POST /api/register`. `UserServiceImpl` hashes the password with BCrypt and stores the user document in MongoDB.
+
+4. **Customer login:** `POST /api/login` authenticates the customer and returns the email and JWT. The customer frontend stores the token in `localStorage`; subsequent protected API requests send `Authorization: Bearer <JWT>`.
+
+5. **JWT request processing:** `JwtAuthenticationFilter` reads the bearer token before Spring's authentication filter, validates it, loads the customer identity, and sets the Spring Security authentication context for the current request.
+
+6. **Cart operations:** The customer frontend calls `GET /api/cart`, `POST /api/cart`, `POST /api/cart/remove`, or `DELETE /api/cart`. The JWT-subject/user lookup maps the customer to a MongoDB user ID, and `CartServiceImpl` stores quantities in the cart document as `foodId -> quantity` data.
+
+7. **Checkout preparation:** In `/order`, `PlaceOrder` validates the UI state and submits the customer address, contact details, cart items, amount, and order status to `POST /api/orders/create` with the JWT header.
+
+8. **Backend order creation:** `OrderServiceImpl` creates the initial order in MongoDB and calls the Razorpay SDK to create a Razorpay order. The Razorpay order ID is saved in the MongoDB order and returned to the browser.
+
+9. **Razorpay Checkout:** The customer frontend launches Razorpay Checkout in the browser using the returned Razorpay order ID and public key. Razorpay returns order/payment/signature IDs after payment, and the frontend sends them to `POST /api/orders/verify`.
+
+10. **Payment verification and cart clearing:** The backend currently stores payment status, payment ID, and signature values and clears the user's MongoDB cart. It does not currently perform server-side HMAC/signature verification; this must be implemented before treating payment verification as production-ready.
+
+11. **Order history:** The customer frontend calls `GET /api/orders` with the JWT. `OrderServiceImpl` resolves the authenticated user and filters MongoDB orders for that user. The frontend renders the result on `/myorders`.
+
+12. **Admin order management:** The admin frontend calls public `GET /api/orders/all` to list every order and `PATCH /api/orders/status/{orderId}?status=...` to change status. There is currently no JWT, login, role, or `@PreAuthorize` check protecting these routes or the food write/delete routes.
+
+### Important Architecture Boundaries
+
+- **MongoDB is the only persistence layer** for users, foods, carts, and orders.
+- **AWS S3 is used for food images**; the database stores the returned image URL.
+- **Razorpay is used for payment order creation** and browser Checkout; server-side signature verification is not implemented.
+- **JWT authentication is implemented for protected routes**, but roles and admin authorization are not implemented.
+- **Public API routes currently include all food operations and the admin order list/status routes** because they are explicitly permitted in the Spring Security configuration.
+- **No Mongo/MySQL entity/DTO layer split is used** beyond the Spring Data document entities and response/request records used by controllers and services.
 
 ### Design Pattern: Dependency Injection
-All services use constructor-based dependency injection via Lombok's `@AllArgsConstructor` for testability and loose coupling.
+
+Spring injects controller, service, repository, security, and integration dependencies. Lombok's constructor-based annotations help reduce boilerplate and keep the implementation testable and loosely coupled.
 
 ---
 
